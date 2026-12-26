@@ -1,5 +1,6 @@
 import asyncio
 import os
+import json
 
 from aiogram import Bot,Dispatcher,F
 from aiogram.filters import CommandStart, Command
@@ -37,10 +38,25 @@ registration_keyboard =ReplyKeyboardMarkup(
 cancel_keyboard = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text='Скасувати')]], resize_keyboard=True)
 
 
+def save_booking(booking):
+    with open('data.json', 'w', encoding='utf-8') as f:
+        json.dump(booking, f, ensure_ascii=False)
+
+def load_booking():
+    try:
+        with open('data.json', 'r', encoding='utf-8') as f:
+            loaded = json.load(f)
+    except FileNotFoundError:
+        loaded = []
+    return loaded
+
 class Booking(StatesGroup):
     service = State()
     date = State()
     time = State()
+    name = State()
+    phone = State()
+    comment = State()
 times = ['10:00', '11:00', '12:00', '13:00','14:00','15:00','16:00','17:00']
 services = ['Чоловіча стрижка', 'Стрижка + борода', 'Оформлення бороди', 'Гоління']
 @dp.message(CommandStart())
@@ -94,6 +110,55 @@ async def choose_date(message:Message,state:FSMContext):
     else:
         await message.answer('Оберіть дату кнопкою')
 
+@dp.message(Booking.time)
+async def choose_time(message:Message,state:FSMContext):
+    if message.text in times:
+        await state.update_data(time=message.text)
+        await message.answer("Введіть ваше ім'я",reply_markup=cancel_keyboard)
+        await state.set_state(Booking.name)
+    else:
+        await message.answer('Оберіть час кнопкою')
+
+@dp.message(Booking.name)
+async def get_name(message:Message, state:FSMContext):
+    if message.text is None:
+        await message.answer("Це не зовсім ім'я. \nНапишіть ще раз текстом")
+        return
+    await state.update_data(name=message.text)
+    await message.answer('Введіть номер вашого телефону: ')
+    await state.set_state(Booking.phone)
+
+@dp.message(Booking.phone)
+async def get_phone(message:Message,state:FSMContext):
+    if message.text is None:
+        await message.answer("Це не зовсім номер телефону. \nНапишіть номер текстом")
+        return
+    phone = message.text.strip()
+    digits = phone.replace('+', '')
+    if digits.isdigit() and 10 <= len(digits) <= 13:
+        await state.update_data(phone=phone)
+        await message.answer('Напишіть коментар до вашої заявки: ')
+        await state.set_state(Booking.comment)
+    else:
+        await message.answer('Це не схоже на номер.\nСпробуйте ще раз')
+
+@dp.message(Booking.comment)
+async def get_comment(message:Message, state:FSMContext):
+    if message.text is None:
+        await message.answer("Це не зовсім коментар. \nНапишіть ще раз текстом")
+        return
+    await state.update_data(comment=message.text)
+    await state.update_data(user_id=message.from_user.id)
+    data = await state.get_data()
+    applications = load_booking()
+    applications.append(data)
+    save_booking(applications)
+    user_request = f"Дякую!\nВаша заявка:\nпослуга: {data['service']}\nдата: {data['date']}\nчас: {data['time']}\nім'я: {data['name']}\nтелефон: {data['phone']}\nкоментар: {data['comment']}\n"
+    user_request_new = f"Нова заявка:\nпослуга: {data['service']}\nдата: {data['date']}\nчас: {data['time']}\nім'я: {data['name']}\nтелефон: {data['phone']}\nкоментар: {data['comment']}\n"
+    await  message.answer(user_request, reply_markup=main_keyboard)
+    await bot.send_message(ADMIN_ID,f'{user_request_new}')
+
+    await state.clear()
 
 
 async def main():
