@@ -103,7 +103,7 @@ async def registration_handler(message: Message, state: FSMContext):
         "💈 <b>Стрижка + борода</b> — 600 грн\n"
         "🪒 <b>Оформлення бороди</b> — 250 грн\n"
         "✨ <b>Гоління</b> — 300 грн\n\n"
-        "Оберіть послугу, яка тебе цікавить.\n\n"
+        "Обери послугу, яка тебе цікавить.\n\n"
         "👇 Натискай на відповідну кнопку:",
         reply_markup=registration_keyboard,
         parse_mode="HTML"
