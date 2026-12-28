@@ -10,7 +10,7 @@ from aiogram.types import Message, FSInputFile, ReplyKeyboardMarkup, KeyboardBut
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.context import FSMContext
 from dotenv import load_dotenv
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime
 
 load_dotenv()
 TOKEN = os.getenv('BOT_TOKEN')
@@ -67,6 +67,7 @@ class Booking(StatesGroup):
 
 times = ['10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00']
 services = ['Чоловіча стрижка', 'Стрижка + борода', 'Оформлення бороди', 'Гоління']
+REMINDER_MINUTES = 60  # за скільки хвилин до візиту нагадувати клієнту
 
 
 @dp.message(CommandStart())
@@ -112,8 +113,10 @@ async def registration_handler(message: Message, state: FSMContext):
 
 def get_dates():
     result = []
-    for i in range(1, 8):
+    for i in range(1, 9):
         day = date.today() + timedelta(days=i)
+        if day.weekday() == 6:
+            continue
         result.append(day.strftime('%d.%m'))
     return result
 
@@ -250,24 +253,10 @@ async def get_comment(message: Message, state: FSMContext):
     await state.update_data(comment=message.text)
     await state.update_data(user_id=message.from_user.id)
     data = await state.get_data()
+    client_id = data['user_id']
     applications = load_booking()
     applications.append(data)
     save_booking(applications)
-
-    @dp.message(F.text == 'Мої записи')
-    async def my_bookings_handler(message: Message):
-        bookings = load_booking()
-        mine = []
-        for b in bookings:
-            if b.get('user_id') == message.from_user.id:
-                mine.append(b)
-        if not mine:
-            await message.answer('У тебе ще нема записів 🙂')
-            return
-        text = '📋 <b>Твої записи:</b>\n\n'
-        for b in mine:
-            text += f"✂️ {b['service']} — {b['date']} о {b['time']}\n"
-        await message.answer(text, parse_mode='HTML')
 
     user_request = (
         "🖤 <b>ДЯКУЄМО ЗА ТВОЮ ДОВІРУ!</b>\n\n"
@@ -291,7 +280,7 @@ async def get_comment(message: Message, state: FSMContext):
         f"👤 <b>Ім'я:</b> {html.escape(data['name'])}\n"
         f"📞 <b>Телефон:</b> {html.escape(data['phone'])}\n"
         f"💬 <b>Коментар:</b> {html.escape(data['comment'])}\n"
-        f"🆔 <b>ID клієнта:</b> {data['user_id']}"
+        f'🔗 <a href="tg://user?id={client_id}">Написати клієнту</a>'
     )
 
     await message.answer(
@@ -371,7 +360,99 @@ async def master_handler(message: Message, state: FSMContext):
     )
 
 
+@dp.message(F.text == 'Мої записи')
+async def my_bookings_handler(message: Message):
+    bookings = load_booking()
+    mine = []
+    for b in bookings:
+        if b.get('user_id') == message.from_user.id:
+            mine.append(b)
+    if not mine:
+        await message.answer('У тебе ще нема записів 🙂')
+        return
+    await message.answer('📋 <b>Твої записи:</b>', parse_mode='HTML')
+    for b in mine:
+        button = InlineKeyboardButton(
+            text='❌ Скасувати запис',
+            callback_data=f"cancel_{b['date']}_{b['time']}"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[[button]])
+        await message.answer(
+            f"✂️ {b['service']}\n📅 {b['date']} о {b['time']}",
+            reply_markup=kb
+        )
+
+@dp.callback_query(F.data.startswith('cancel_'))
+async def cancel_booking_handler(callback: CallbackQuery):
+    parts = callback.data.split('_')
+    date_text = parts[1]
+    time_text = parts[2]
+    bookings = load_booking()
+    new_bookings = []
+    found = False
+    for b in bookings:
+        if (b['date'] == date_text and b['time'] == time_text
+                and b.get('user_id') == callback.from_user.id):
+            found = True
+        else:
+            new_bookings.append(b)
+    if not found:
+        await callback.answer('Цей запис уже скасовано', show_alert=True)
+        return
+    save_booking(new_bookings)
+    await callback.message.edit_text(f'✅ Запис на {date_text} о {time_text} скасовано')
+    await bot.send_message(ADMIN_ID, f'❌ Клієнт скасував запис: {date_text} о {time_text}')
+    await callback.answer()
+
+
+def get_visit_datetime(b):
+    now = datetime.now()
+    visit = datetime.strptime(f"{b['date']}.{now.year} {b['time']}", '%d.%m.%Y %H:%M')
+    if visit < now - timedelta(days=180):
+        visit = visit.replace(year=now.year + 1)
+    return visit
+
+
+async def reminder_loop():
+    while True:
+        try:
+            now = datetime.now()
+            due = []
+            for b in load_booking():
+                if b.get('reminded') or not b.get('user_id'):
+                    continue
+                left = get_visit_datetime(b) - now
+                if timedelta(0) < left <= timedelta(minutes=REMINDER_MINUTES):
+                    due.append(b)
+            sent = []
+            for b in due:
+                try:
+                    await bot.send_message(
+                        b['user_id'],
+                        f"⏰ <b>Нагадування!</b>\n\n"
+                        f"Сьогодні о <b>{b['time']}</b> у тебе запис:\n"
+                        f"✂️ {b['service']}\n\n"
+                        "🖤 Чекаємо на тебе в NOIR BARBER!",
+                        parse_mode="HTML"
+                    )
+                except Exception as e:
+                    print('Не вдалося надіслати нагадування:', e)
+                sent.append(b)
+            if sent:
+                fresh = load_booking()
+                for f in fresh:
+                    for b in sent:
+                        if (f['date'] == b['date'] and f['time'] == b['time']
+                                and f.get('user_id') == b['user_id']):
+                            f['reminded'] = True
+                save_booking(fresh)
+        except Exception as e:
+            print('Помилка в reminder_loop:', e)
+        await asyncio.sleep(60)
+
+
 async def main():
+    reminder_task = asyncio.create_task(reminder_loop())
     await dp.start_polling(bot)
 
 
