@@ -412,6 +412,15 @@ def get_visit_datetime(b):
         visit = visit.replace(year=now.year + 1)
     return visit
 
+def remove_past_bookings():
+    now = datetime.now()
+    bookings = load_booking()
+    actual = []
+    for b in bookings:
+        if get_visit_datetime(b) > now:
+            actual.append(b)
+    if len(actual) != len(bookings):
+        save_booking(actual)
 
 async def reminder_loop():
     while True:
